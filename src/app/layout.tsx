@@ -1,11 +1,12 @@
 import type { Metadata, Viewport } from 'next';
-import { Inter } from 'next/font/google';
+import { Inter, Fraunces } from 'next/font/google';
 import './globals.css';
 import { AuthProvider } from '@/hooks/useAuth';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { PWARegistration } from '@/components/common/PWARegistration';
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
+const fraunces = Fraunces({ subsets: ['latin'], variable: '--font-fraunces' });
 
 export const metadata: Metadata = {
   title: 'SaveMoney - Personal Spending Tracker (₹ INR)',
@@ -19,7 +20,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#F7931A',
+  themeColor: '#2F6B4F',
   width: 'device-width',
   initialScale: 1,
   maximumScale: 1,
@@ -32,7 +33,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={inter.variable} suppressHydrationWarning>
+    <html lang="en" className={`${inter.variable} ${fraunces.variable}`} suppressHydrationWarning>
       <head>
         <link rel="apple-touch-icon" href="/icon" />
         <meta name="apple-mobile-web-app-title" content="SaveMoney" />

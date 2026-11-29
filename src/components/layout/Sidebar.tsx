@@ -69,7 +69,7 @@ export function Sidebar({ onNavigate, isMobileDrawer = false }: SidebarProps) {
 
   const containerClasses = isMobileDrawer
     ? 'flex flex-col w-full h-full p-4 select-none'
-    : 'hidden md:flex flex-col w-64 h-screen sticky top-0 bg-white dark:bg-slate-900 border-r border-slate-100 dark:border-slate-800 p-5 shrink-0 z-30 select-none';
+    : 'hidden md:flex flex-col w-64 h-screen sticky top-0 bg-surface-card dark:bg-slate-900 border-r border-surface-border dark:border-slate-800 p-5 shrink-0 z-30 select-none';
 
   return (
     <aside className={containerClasses}>

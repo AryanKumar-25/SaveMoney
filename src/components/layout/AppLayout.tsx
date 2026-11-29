@@ -115,7 +115,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               onClick={() => setMobileDrawerOpen(false)}
             >
               <div
-                className="w-72 bg-white dark:bg-slate-900 h-full shadow-2xl flex flex-col overflow-hidden"
+                className="w-72 bg-surface-card dark:bg-slate-900 h-full shadow-2xl flex flex-col overflow-hidden"
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex justify-between items-center p-4 border-b border-slate-100 dark:border-slate-800">

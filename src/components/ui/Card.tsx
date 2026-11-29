@@ -17,10 +17,10 @@ export function Card({
   const baseClasses = 'rounded-2xl transition-all duration-200';
   
   const variantClasses = {
-    default: 'bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-card hover:shadow-card-hover',
-    flat: 'bg-slate-50 dark:bg-slate-850 border border-slate-200/60 dark:border-slate-800',
+    default: 'bg-surface-card dark:bg-slate-900 border border-surface-border dark:border-slate-800 shadow-card',
+    flat: 'bg-surface-subtle dark:bg-slate-850 border border-surface-border dark:border-slate-800',
     dashed: 'bg-slate-50/50 dark:bg-slate-900/50 border-2 border-dashed border-slate-200 dark:border-slate-800 hover:border-brand-primary/60 hover:bg-brand-50/20 cursor-pointer',
-    active: 'bg-white dark:bg-slate-900 border-2 border-brand-primary shadow-glow',
+    active: 'bg-surface-card dark:bg-slate-900 border-2 border-brand-primary shadow-glow',
   };
 
   const paddingClass = padded ? 'p-5 sm:p-6' : '';
@@ -49,7 +49,7 @@ export function CardHeader({
   return (
     <div className={`flex items-center justify-between mb-4 ${className}`}>
       <div>
-        <h3 className="text-base sm:text-lg font-bold text-navy-900 dark:text-slate-100 tracking-tight">
+        <h3 className="font-display text-base sm:text-lg font-semibold text-navy-900 dark:text-slate-100 tracking-tight">
           {title}
         </h3>
         {subtitle && (

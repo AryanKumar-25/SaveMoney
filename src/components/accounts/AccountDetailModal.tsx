@@ -286,7 +286,7 @@ export function AccountDetailModal({
                     fontSize: '11px',
                   }}
                 />
-                <Bar dataKey="amount" fill="#F7931A" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="amount" fill="#2F6B4F" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>

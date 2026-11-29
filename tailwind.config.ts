@@ -10,31 +10,35 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
+        // Ring theme: calm green primary, orange kept as a small accent
         brand: {
-          50: "#FFF7ED",
-          100: "#FFEDD5",
-          200: "#FED7AA",
-          300: "#FDBA74",
-          400: "#FB923C",
-          500: "#F97316", // Primary orange
-          600: "#EA580C",
-          700: "#C2410C",
-          800: "#9A3412",
-          900: "#7C2D12",
-          accent: "#FF9F43",
-          primary: "#F7931A",
+          50: "#EEF5F0",
+          100: "#D9E8DE",
+          200: "#B5D2BF",
+          300: "#86B397",
+          400: "#559070",
+          500: "#2F6B4F", // Primary green
+          600: "#265A42",
+          700: "#1F4A36",
+          800: "#193B2B",
+          900: "#122C20",
+          accent: "#C2410C", // Orange accent (labels, callouts)
+          primary: "#2F6B4F",
         },
         navy: {
-          900: "#0F172A",
-          800: "#1E293B",
-          700: "#334155",
+          900: "#1F2A24",
+          800: "#2B3A32",
+          700: "#3B4C42",
         },
         surface: {
-          bg: "#F8F9FD",
-          card: "#FFFFFF",
-          border: "#EDF2F7",
-          subtle: "#F1F5F9",
+          bg: "#F5F1E8",
+          card: "#FFFBF2",
+          border: "#E4DCC8",
+          subtle: "#EDE7D8",
         },
+      },
+      fontFamily: {
+        display: ["var(--font-fraunces)", "Georgia", "serif"],
       },
       borderRadius: {
         xl: "12px",
@@ -42,9 +46,9 @@ const config: Config = {
         "3xl": "20px",
       },
       boxShadow: {
-        card: "0 2px 10px rgba(0, 0, 0, 0.03), 0 1px 3px rgba(0, 0, 0, 0.04)",
-        "card-hover": "0 10px 25px -5px rgba(0, 0, 0, 0.05), 0 8px 10px -6px rgba(0, 0, 0, 0.03)",
-        glow: "0 4px 14px 0 rgba(247, 147, 26, 0.35)",
+        card: "0 1px 2px rgba(31, 42, 36, 0.04)",
+        "card-hover": "0 2px 8px rgba(31, 42, 36, 0.06)",
+        glow: "0 4px 14px 0 rgba(47, 107, 79, 0.30)",
       },
     },
   },

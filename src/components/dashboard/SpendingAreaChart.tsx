@@ -148,13 +148,13 @@ export function SpendingAreaChart({
               {showSafeLimitLine && (
                 <ReferenceLine
                   y={dailySafeLimit}
-                  stroke="#F7931A"
+                  stroke="#2F6B4F"
                   strokeDasharray="4 4"
                   strokeWidth={1.5}
                   label={{
                     value: `Daily Limit: ₹${dailySafeLimit}`,
                     position: 'insideTopRight',
-                    fill: '#F7931A',
+                    fill: '#2F6B4F',
                     fontSize: 10,
                     fontWeight: 700,
                   }}
@@ -163,7 +163,7 @@ export function SpendingAreaChart({
 
               <Bar
                 dataKey="amount"
-                fill="#F7931A"
+                fill="#2F6B4F"
                 radius={[4, 4, 0, 0]}
                 maxBarSize={28}
               />

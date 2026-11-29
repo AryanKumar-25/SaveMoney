@@ -7,8 +7,8 @@ export default function manifest(): MetadataRoute.Manifest {
     description: 'Smart Indian Spending Tracker: Safe-to-spend today, monthly budget & SMS expense parsing',
     start_url: '/',
     display: 'standalone',
-    background_color: '#F8F9FD',
-    theme_color: '#F7931A',
+    background_color: '#F5F1E8',
+    theme_color: '#2F6B4F',
     icons: [
       {
         src: '/icon.svg',

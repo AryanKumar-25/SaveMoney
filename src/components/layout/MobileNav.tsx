@@ -42,7 +42,7 @@ export function MobileNav() {
   }, [user?.id]);
 
   return (
-    <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-lg border-t border-slate-200/80 dark:border-slate-800 px-3 py-2 flex items-center justify-around safe-area-bottom">
+    <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-surface-card/95 dark:bg-slate-900/95 backdrop-blur-lg border-t border-surface-border dark:border-slate-800 px-3 py-2 flex items-center justify-around safe-area-bottom">
       {mobileTabs.map((tab) => {
         const isActive = pathname === tab.href;
         const Icon = tab.icon;

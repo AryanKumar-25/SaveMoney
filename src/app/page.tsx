@@ -311,6 +311,8 @@ export default function DashboardPage() {
         calculation={calculation}
         spentSoFarThisMonth={spentSoFarThisMonth}
         spentToday={spentToday}
+        safeToSpendToday={activeSafeToSpend.safeToSpendRemainingToday}
+        daysLeftInMonth={activeSafeToSpend.daysLeftInMonth}
         monthName={formatMonthName(currentMonth)}
       />
 

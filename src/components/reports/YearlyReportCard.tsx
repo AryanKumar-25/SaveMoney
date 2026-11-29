@@ -208,9 +208,9 @@ export function YearlyReportCard({
                   let barColor = '#CBD5E1'; // default if 0
                   if (entry.amount > 0) {
                     if (entry.isConfigured) {
-                      barColor = entry.savingsTargetHit ? '#10B981' : '#F7931A';
+                      barColor = entry.savingsTargetHit ? '#10B981' : '#2F6B4F';
                     } else {
-                      barColor = '#F7931A';
+                      barColor = '#2F6B4F';
                     }
                   }
                   return <Cell key={`cell-${index}`} fill={barColor} />;

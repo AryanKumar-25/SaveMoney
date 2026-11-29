@@ -4,13 +4,13 @@
 
 @layer base {
   :root {
-    --brand-primary: #F7931A;
-    --surface-bg: #F8F9FD;
+    --brand-primary: #2F6B4F;
+    --surface-bg: #F5F1E8;
   }
 
   body {
     background-color: var(--surface-bg);
-    color: #1E293B;
+    color: #1F2A24;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-tap-highlight-color: transparent;
   }

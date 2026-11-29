@@ -89,7 +89,7 @@ export function TopBar({ onToggleMobileMenu, onOpenSupabaseModal }: TopBarProps)
   const roleLabel = user ? user.email : 'Click to Log In';
 
   return (
-    <header className="sticky top-0 z-20 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-100 dark:border-slate-800 px-3 sm:px-8 py-2.5 sm:py-3.5 flex items-center justify-between gap-2 sm:gap-4">
+    <header className="sticky top-0 z-20 bg-surface-bg/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-surface-border dark:border-slate-800 px-3 sm:px-8 py-2.5 sm:py-3.5 flex items-center justify-between gap-2 sm:gap-4">
       {/* Mobile Menu trigger & Search Bar */}
       <div className="flex items-center gap-2 sm:gap-3 flex-1 max-w-md">
         <button
