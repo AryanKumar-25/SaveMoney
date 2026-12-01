@@ -4,6 +4,7 @@ import { getCurrentMonthKey } from '@/lib/formatters';
 import { getSupabaseServerClient } from '@/lib/supabase/server';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 /**
  * GET /api/alerts/diagnostics
