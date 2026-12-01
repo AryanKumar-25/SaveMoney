@@ -10,6 +10,17 @@ import { calculateSpendableBudget, calculateSafeToSpendToday } from '@/lib/calcu
 import { formatINR } from '@/lib/formatters';
 import { triggerAlertEvaluation } from '@/lib/alertClient';
 import {
+  SpeechRecognitionEventLike,
+  SpeechRecognitionErrorLike,
+  VoiceLang,
+  accumulateTranscript,
+  shouldUseContinuousMode,
+  isSafariBrowser,
+  classifySpeechError,
+  ensureMicrophoneReady,
+  checkHasAudioInput,
+} from '@/lib/speechRecognition';
+import {
   Mic,
   MicOff,
   X,
@@ -19,26 +30,15 @@ import {
   Tag,
   Sparkles,
   Edit3,
+  Volume2,
+  Globe,
 } from 'lucide-react';
 
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: {
-      isFinal: boolean;
-      [index: number]: {
-        transcript: string;
-        confidence: number;
-      };
-    };
-  };
-}
-
-interface SpeechRecognitionErrorLike {
-  error: string;
-  message?: string;
-}
+const VOICE_LANG_OPTIONS: { value: VoiceLang; label: string }[] = [
+  { value: 'en-IN', label: 'English (IN)' },
+  { value: 'en-US', label: 'English (US)' },
+  { value: 'hi-IN', label: 'Hindi' },
+];
 
 export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
   const { isVoiceOpen, closeVoiceModal } = useExpenseModal();
@@ -47,9 +47,16 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
 
   // State phases: 'idle' | 'listening' | 'review' | 'manual_fallback'
   const [phase, setPhase] = useState<'idle' | 'listening' | 'review' | 'manual_fallback'>('idle');
+  const [audioStage, setAudioStage] = useState<'idle' | 'initializing' | 'capturing' | 'sound'>('idle');
+  const [speechLang, setSpeechLang] = useState<VoiceLang>('en-IN');
   const [liveTranscript, setLiveTranscript] = useState('');
   const [fallbackText, setFallbackText] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Mic hardware test state
+  const [isTestingMic, setIsTestingMic] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  const [micTestNote, setMicTestNote] = useState<string | null>(null);
 
   // Parsed Expense Form fields
   const [amount, setAmount] = useState('');
@@ -75,6 +82,33 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
     saveVoiceNoteAsExpenseNote: true,
   });
 
+  // Latest-value refs so async SpeechRecognition callbacks never read stale closures
+  const categoriesRef = useRef<Category[]>([]);
+  const merchantRulesRef = useRef<Record<string, string>>({});
+  const voiceSettingsRef = useRef<VoiceSettings>(voiceSettings);
+  const speechLangRef = useRef<VoiceLang>('en-IN');
+  const isVoiceOpenRef = useRef(isVoiceOpen);
+
+  useEffect(() => {
+    categoriesRef.current = categories;
+  }, [categories]);
+
+  useEffect(() => {
+    merchantRulesRef.current = merchantRules;
+  }, [merchantRules]);
+
+  useEffect(() => {
+    voiceSettingsRef.current = voiceSettings;
+  }, [voiceSettings]);
+
+  useEffect(() => {
+    speechLangRef.current = speechLang;
+  }, [speechLang]);
+
+  useEffect(() => {
+    isVoiceOpenRef.current = isVoiceOpen;
+  }, [isVoiceOpen]);
+
   const [saving, setSaving] = useState(false);
   const [isSupported, setIsSupported] = useState(true);
 
@@ -82,7 +116,21 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const recognitionRef = useRef<any>(null);
   const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const stopFallbackTimerRef = useRef<NodeJS.Timeout | null>(null);
   const isListeningRef = useRef(false);
+  const capturedTextRef = useRef('');
+  const finalTranscriptRef = useRef('');
+  const hadErrorRef = useRef(false);
+  const intentionalStopRef = useRef(false);
+  const audioStartedRef = useRef(false);
+  const soundDetectedRef = useRef(false);
+  const langFallbackAttemptedRef = useRef(false);
+
+  // Mic tester refs
+  const micTestStreamRef = useRef<MediaStream | null>(null);
+  const micTestContextRef = useRef<AudioContext | null>(null);
+  const micTestRafRef = useRef<number | null>(null);
+  const micTestTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   // Format local date for input (YYYY-MM-DD)
   const getLocalDateString = (d: Date = new Date()) => {
@@ -92,12 +140,38 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
     return `${year}-${month}-${day}`;
   };
 
-  // Check Web Speech API support
+  // Check Web Speech API support & saved voice language preference
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const hasSpeech = 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window;
       setIsSupported(hasSpeech);
+      const savedLang = localStorage.getItem('savemoney_voice_lang') as VoiceLang | null;
+      if (savedLang && VOICE_LANG_OPTIONS.some((o) => o.value === savedLang)) {
+        setSpeechLang(savedLang);
+        speechLangRef.current = savedLang;
+      }
     }
+  }, []);
+
+  const stopMicTest = useCallback(() => {
+    if (micTestRafRef.current !== null) {
+      cancelAnimationFrame(micTestRafRef.current);
+      micTestRafRef.current = null;
+    }
+    if (micTestTimeoutRef.current) {
+      clearTimeout(micTestTimeoutRef.current);
+      micTestTimeoutRef.current = null;
+    }
+    if (micTestStreamRef.current) {
+      micTestStreamRef.current.getTracks().forEach((t) => t.stop());
+      micTestStreamRef.current = null;
+    }
+    if (micTestContextRef.current) {
+      micTestContextRef.current.close().catch(() => {});
+      micTestContextRef.current = null;
+    }
+    setIsTestingMic(false);
+    setMicLevel(0);
   }, []);
 
   // Load app dependencies (categories, accounts, rules, voice settings)
@@ -112,9 +186,12 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
 
       const { unique } = StorageService.deduplicateCategories(cats);
       setCategories(unique);
+      categoriesRef.current = unique;
       setAccounts(accs);
       setMerchantRules(rules);
+      merchantRulesRef.current = rules;
       setVoiceSettings(vSettings);
+      voiceSettingsRef.current = vSettings;
 
       // Pre-select last used account
       const lastAccId = typeof window !== 'undefined' ? localStorage.getItem('savemoney_last_account_id') : null;
@@ -128,72 +205,30 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
     }
   }, [userId]);
 
-  useEffect(() => {
-    if (isVoiceOpen) {
-      loadDependencies();
-      setPhase('idle');
-      setLiveTranscript('');
-      setFallbackText('');
-      setErrorMessage(null);
-      setAmount('');
-      setMerchant('');
-      setCategory('Food');
-      setDate(getLocalDateString());
-      setNote('');
-      setAlwaysUseForPayee(false);
-      setIsPersonPayee(false);
-      setParsedResult(null);
-      setAutoSaveSeconds(null);
-
-      // Start listening automatically on open if browser allows
-      // Small timeout to allow modal mount
-      const startTimer = setTimeout(() => {
-        handleStartListening();
-      }, 300);
-
-      return () => {
-        clearTimeout(startTimer);
-        stopListening(false);
-      };
-    } else {
-      stopListening(false);
-      cancelAutoSave();
-    }
-  }, [isVoiceOpen, loadDependencies]);
-
-  const cancelAutoSave = () => {
+  const cancelAutoSave = useCallback(() => {
     if (autoSaveTimerRef.current) {
       clearInterval(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
     setAutoSaveSeconds(null);
-  };
+  }, []);
 
-  // Stop listening cleanup
-  const stopListening = (shouldParse = true) => {
+  const clearRecognitionTimers = useCallback(() => {
     if (silenceTimerRef.current) {
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
-    isListeningRef.current = false;
-
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.abort();
-      } catch {}
-      recognitionRef.current = null;
+    if (stopFallbackTimerRef.current) {
+      clearTimeout(stopFallbackTimerRef.current);
+      stopFallbackTimerRef.current = null;
     }
+  }, []);
 
-    if (shouldParse && liveTranscript.trim()) {
-      processTranscript(liveTranscript.trim());
-    }
-  };
-
-  // Process text using parseExpenseText
-  const processTranscript = (textToParse: string) => {
+  // Process text using parseExpenseText with always-fresh refs
+  const processTranscript = useCallback((textToParse: string) => {
     const parsed = parseExpenseText(textToParse, {
-      merchantRules,
-      categories: categories.map((c) => c.name),
+      merchantRules: merchantRulesRef.current,
+      categories: categoriesRef.current.map((c) => c.name),
       referenceDate: new Date(),
     });
 
@@ -211,10 +246,11 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
     }
 
     setPhase('review');
+    setAudioStage('idle');
 
     // Auto-save check: if all fields confident and setting enabled
     if (
-      voiceSettings.autoSaveConfident &&
+      voiceSettingsRef.current.autoSaveConfident &&
       parsed.amount !== null &&
       parsed.confidence.amount === 'high' &&
       parsed.confidence.category === 'high' &&
@@ -223,7 +259,127 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
     ) {
       startAutoSaveCountdown(parsed);
     }
-  };
+  }, []);
+
+  // Stop listening cleanup: uses .stop() when finalizing so buffered audio is preserved
+  const stopListening = useCallback(
+    (shouldParse = true) => {
+      clearRecognitionTimers();
+
+      if (!shouldParse) {
+        intentionalStopRef.current = true;
+        isListeningRef.current = false;
+        setAudioStage('idle');
+
+        if (recognitionRef.current) {
+          const rec = recognitionRef.current;
+          recognitionRef.current = null;
+          try {
+            rec.abort();
+          } catch {}
+        }
+        return;
+      }
+
+      const currentRecognition = recognitionRef.current;
+      if (currentRecognition && isListeningRef.current) {
+        try {
+          currentRecognition.stop();
+        } catch {
+          isListeningRef.current = false;
+          recognitionRef.current = null;
+          setAudioStage('idle');
+          const text = capturedTextRef.current.trim();
+          if (text) {
+            processTranscript(text);
+          } else {
+            setPhase('idle');
+          }
+          return;
+        }
+
+        // Safety fallback in case a browser fails to fire onend after stop()
+        stopFallbackTimerRef.current = setTimeout(() => {
+          stopFallbackTimerRef.current = null;
+          if (!isListeningRef.current) return;
+          isListeningRef.current = false;
+          intentionalStopRef.current = true;
+          if (recognitionRef.current) {
+            try {
+              recognitionRef.current.abort();
+            } catch {}
+            recognitionRef.current = null;
+          }
+          setAudioStage('idle');
+          const text = capturedTextRef.current.trim();
+          if (text) {
+            processTranscript(text);
+          } else {
+            setPhase('idle');
+            setErrorMessage("Didn't hear anything. Check your microphone or tap to speak again.");
+          }
+        }, 700);
+      } else {
+        isListeningRef.current = false;
+        setAudioStage('idle');
+        const text = capturedTextRef.current.trim();
+        if (text) {
+          processTranscript(text);
+        } else {
+          setPhase('idle');
+        }
+      }
+    },
+    [clearRecognitionTimers, processTranscript]
+  );
+
+  // Separate dependency loading so auth updates never abort active speech capture
+  useEffect(() => {
+    if (isVoiceOpen) {
+      loadDependencies();
+    }
+  }, [isVoiceOpen, loadDependencies]);
+
+  // Modal open/close lifecycle
+  useEffect(() => {
+    if (isVoiceOpen) {
+      setPhase('idle');
+      setAudioStage('idle');
+      setLiveTranscript('');
+      setFallbackText('');
+      setErrorMessage(null);
+      setMicTestNote(null);
+      setAmount('');
+      setMerchant('');
+      setCategory('Food');
+      setDate(getLocalDateString());
+      setNote('');
+      setAlwaysUseForPayee(false);
+      setIsPersonPayee(false);
+      setParsedResult(null);
+      setAutoSaveSeconds(null);
+      capturedTextRef.current = '';
+      finalTranscriptRef.current = '';
+      langFallbackAttemptedRef.current = false;
+
+      // Start listening right after modal opens (preserve user activation)
+      const startTimer = setTimeout(() => {
+        handleStartListening({ fromAutoStart: true });
+      }, 50);
+
+      return () => {
+        clearTimeout(startTimer);
+        stopListening(false);
+        stopMicTest();
+        cancelAutoSave();
+      };
+    } else {
+      stopListening(false);
+      stopMicTest();
+      cancelAutoSave();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isVoiceOpen]);
 
   const startAutoSaveCountdown = (parsed: ParsedVoiceExpense) => {
     cancelAutoSave();
@@ -242,12 +398,32 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
   };
 
   // Start Speech Capture
-  const handleStartListening = () => {
+  const handleStartListening = async (options?: {
+    fromAutoStart?: boolean;
+    langOverride?: VoiceLang;
+  }) => {
+    const fromAutoStart = options?.fromAutoStart ?? false;
+    const langOverride = options?.langOverride;
+
     cancelAutoSave();
+    stopMicTest();
+    setMicTestNote(null);
     setErrorMessage(null);
 
-    // Detect iOS Standalone PWA environment where Web Speech API is frequently unreliable
-    const isIOS = typeof navigator !== 'undefined' && /iPad|iPhone|iPod/.test(navigator.userAgent);
+    // Abort any leftover session cleanly before starting a new one
+    if (recognitionRef.current) {
+      intentionalStopRef.current = true;
+      try {
+        recognitionRef.current.abort();
+      } catch {}
+      recognitionRef.current = null;
+    }
+    clearRecognitionTimers();
+    isListeningRef.current = false;
+
+    // Detect iOS Standalone PWA environment where Web Speech API is frequently unavailable
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+    const isIOS = /iPad|iPhone|iPod/.test(ua);
     const isStandalone =
       typeof window !== 'undefined' &&
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -259,51 +435,94 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
       return;
     }
 
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setPhase('manual_fallback');
+      setErrorMessage(
+        'Microphone capture requires a secure HTTPS connection (or localhost). Open this app over HTTPS or type below:'
+      );
+      return;
+    }
+
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const SpeechClass = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
     if (!SpeechClass) {
       setPhase('manual_fallback');
-      setErrorMessage('Speech recognition is not supported in this browser. Please type or use your keyboard dictation:');
+      setErrorMessage(
+        'Speech recognition is not supported in this browser (try Chrome or Edge). Please type or use your keyboard dictation:'
+      );
       return;
     }
 
-    try {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch {}
-      }
+    const isSafari = isSafariBrowser(ua);
 
+    // For non-Safari browsers, verify mic permission & hardware and release stream before SpeechRecognition
+    if (!isSafari) {
+      const preflight = await ensureMicrophoneReady({ fromAutoStart, isSafari: false });
+      if (!isVoiceOpenRef.current) return;
+      if (!preflight.ok) {
+        setPhase(preflight.errorPhase || 'manual_fallback');
+        setAudioStage('idle');
+        if (preflight.errorMessage) {
+          setErrorMessage(preflight.errorMessage);
+        }
+        return;
+      }
+    }
+
+    if (!langOverride) {
+      langFallbackAttemptedRef.current = false;
+    }
+
+    try {
+      const activeLang = langOverride || speechLangRef.current || 'en-IN';
       const recognition = new SpeechClass();
-      recognition.lang = 'en-IN';
+      recognition.lang = activeLang;
       recognition.interimResults = true;
-      recognition.continuous = true;
+      recognition.continuous = shouldUseContinuousMode(ua);
       recognition.maxAlternatives = 1;
 
-      let capturedText = '';
+      capturedTextRef.current = '';
+      finalTranscriptRef.current = '';
+      hadErrorRef.current = false;
+      intentionalStopRef.current = false;
+      audioStartedRef.current = false;
+      soundDetectedRef.current = false;
 
       recognition.onstart = () => {
         isListeningRef.current = true;
         setPhase('listening');
+        setAudioStage('initializing');
         setLiveTranscript('');
       };
 
+      recognition.onaudiostart = () => {
+        audioStartedRef.current = true;
+        setAudioStage((prev) => (prev === 'sound' ? 'sound' : 'capturing'));
+      };
+
+      recognition.onsoundstart = () => {
+        soundDetectedRef.current = true;
+        setAudioStage('sound');
+      };
+
+      recognition.onspeechstart = () => {
+        soundDetectedRef.current = true;
+        setAudioStage('sound');
+      };
+
       recognition.onresult = (event: SpeechRecognitionEventLike) => {
-        let interim = '';
-        let final = '';
+        soundDetectedRef.current = true;
+        setAudioStage('sound');
 
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const item = event.results[i];
-          if (item.isFinal) {
-            final += item[0].transcript;
-          } else {
-            interim += item[0].transcript;
-          }
-        }
+        const { finalTranscript, combined } = accumulateTranscript(
+          event.results,
+          event.resultIndex,
+          finalTranscriptRef.current
+        );
 
-        const combined = (final + ' ' + interim).trim();
-        capturedText = combined;
+        finalTranscriptRef.current = finalTranscript;
+        capturedTextRef.current = combined;
         setLiveTranscript(combined);
 
         // Reset silence timer on every speech event
@@ -311,48 +530,211 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
           clearTimeout(silenceTimerRef.current);
         }
 
-        // Auto-stop after 1.5 seconds of silence
+        // Auto-stop after 1.5 seconds of silence (only if we captured text)
         silenceTimerRef.current = setTimeout(() => {
-          if (isListeningRef.current && capturedText.trim()) {
-            stopListening(false);
-            processTranscript(capturedText.trim());
+          if (isListeningRef.current && capturedTextRef.current.trim()) {
+            stopListening(true);
           }
         }, 1500);
       };
 
       recognition.onerror = (event: SpeechRecognitionErrorLike) => {
+        if (intentionalStopRef.current && event.error === 'aborted') {
+          return;
+        }
         console.warn('Speech recognition error:', event.error);
-        if (event.error === 'not-allowed' || event.error === 'audio-capture') {
-          setPhase('manual_fallback');
-          setErrorMessage('Microphone access was denied. Please allow microphone permissions or type below:');
-        } else if (event.error === 'no-speech') {
-          // If no speech detected yet, stay in listening or inform
-          if (!capturedText.trim()) {
-            setErrorMessage("Didn't hear anything. Tap to speak again or type below.");
-          }
-        } else {
-          setPhase('manual_fallback');
-          setErrorMessage(`Speech recognition error (${event.error}). Please type below:`);
+        hadErrorRef.current = true;
+        clearRecognitionTimers();
+
+        if (event.error === 'language-not-supported' && !langFallbackAttemptedRef.current && activeLang !== 'en-US') {
+          langFallbackAttemptedRef.current = true;
+          intentionalStopRef.current = true;
+          try {
+            recognition.abort();
+          } catch {}
+          recognitionRef.current = null;
+          isListeningRef.current = false;
+          handleStartListening({ fromAutoStart: false, langOverride: 'en-US' });
+          return;
+        }
+
+        if (event.error === 'audio-capture') {
+          checkHasAudioInput().then((hasInput) => {
+            if (!isVoiceOpenRef.current) return;
+            const classified = classifySpeechError(event.error, {
+              fromAutoStart,
+              audioStarted: audioStartedRef.current,
+              hasAudioInput: hasInput,
+              langFallbackAttempted: langFallbackAttemptedRef.current,
+              currentLang: activeLang,
+            });
+            setPhase(classified.nextPhase);
+            setAudioStage('idle');
+            if (classified.message) setErrorMessage(classified.message);
+          });
+          return;
+        }
+
+        const classified = classifySpeechError(event.error, {
+          fromAutoStart,
+          audioStarted: audioStartedRef.current,
+          langFallbackAttempted: langFallbackAttemptedRef.current,
+          currentLang: activeLang,
+        });
+
+        if (classified.shouldIgnore) return;
+
+        setPhase(classified.nextPhase);
+        setAudioStage('idle');
+        if (classified.message) {
+          setErrorMessage(classified.message);
         }
       };
 
       recognition.onend = () => {
-        if (isListeningRef.current) {
-          isListeningRef.current = false;
-          if (capturedText.trim()) {
-            processTranscript(capturedText.trim());
-          } else {
-            setPhase('idle');
+        clearRecognitionTimers();
+        const wasListening = isListeningRef.current;
+        isListeningRef.current = false;
+        recognitionRef.current = null;
+        setAudioStage('idle');
+
+        if (intentionalStopRef.current) {
+          return;
+        }
+
+        const finalText = capturedTextRef.current.trim();
+        if (finalText) {
+          processTranscript(finalText);
+          return;
+        }
+
+        // Preserve phase and message already set by onerror
+        if (hadErrorRef.current) {
+          return;
+        }
+
+        if (wasListening) {
+          setPhase('idle');
+          if (!soundDetectedRef.current) {
+            setErrorMessage(
+              audioStartedRef.current
+                ? "Didn't hear any speech. Check that your mic isn't muted, then tap to try again."
+                : 'No audio was captured. Tap Test Mic below to verify your microphone input.'
+            );
           }
         }
       };
 
       recognitionRef.current = recognition;
+      setPhase('listening');
+      setAudioStage('initializing');
       recognition.start();
     } catch (err) {
       console.warn('Failed to start speech recognition:', err);
-      setPhase('manual_fallback');
-      setErrorMessage('Could not access microphone. Please type or use keyboard dictation:');
+      isListeningRef.current = false;
+      recognitionRef.current = null;
+      setAudioStage('idle');
+      if (fromAutoStart) {
+        setPhase('idle');
+        setErrorMessage('Tap the microphone button to start speaking.');
+      } else {
+        setPhase('manual_fallback');
+        setErrorMessage('Could not access microphone. Please type or use keyboard dictation:');
+      }
+    }
+  };
+
+  // Live hardware mic diagnostic using Web Audio API
+  const handleTestMicrophone = async () => {
+    if (isTestingMic) {
+      stopMicTest();
+      return;
+    }
+
+    stopListening(false);
+    setMicTestNote(null);
+    setErrorMessage(null);
+
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setMicTestNote('Microphone requires HTTPS or localhost.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMicTestNote('Browser does not support microphone testing.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micTestStreamRef.current = stream;
+
+      const AudioCtx =
+        window.AudioContext ||
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (window as any).webkitAudioContext;
+      if (!AudioCtx) {
+        stream.getTracks().forEach((t) => t.stop());
+        micTestStreamRef.current = null;
+        setMicTestNote('Microphone permission is granted and device is active.');
+        return;
+      }
+
+      const audioCtx = new AudioCtx();
+      micTestContextRef.current = audioCtx;
+      const source = audioCtx.createMediaStreamSource(stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+
+      const dataArray = new Uint8Array(analyser.frequencyBinCount);
+      let peakSeen = 0;
+      setIsTestingMic(true);
+
+      const tick = () => {
+        analyser.getByteTimeDomainData(dataArray);
+        let maxDev = 0;
+        for (let i = 0; i < dataArray.length; i++) {
+          const dev = Math.abs(dataArray[i] - 128);
+          if (dev > maxDev) maxDev = dev;
+        }
+        const normalized = Math.min(100, Math.round((maxDev / 48) * 100));
+        if (normalized > peakSeen) peakSeen = normalized;
+        setMicLevel(normalized);
+        micTestRafRef.current = requestAnimationFrame(tick);
+      };
+      micTestRafRef.current = requestAnimationFrame(tick);
+
+      micTestTimeoutRef.current = setTimeout(() => {
+        stopMicTest();
+        if (peakSeen >= 5) {
+          setMicTestNote('Microphone is working and receiving audio! Tap Start Speaking.');
+        } else {
+          setMicTestNote(
+            'Microphone connected, but 0 audio detected. Check your OS input device or unmute your mic.'
+          );
+        }
+      }, 4000);
+    } catch (err) {
+      stopMicTest();
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setMicTestNote('Microphone permission denied. Enable Microphone in your browser address bar.');
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setMicTestNote('No microphone hardware detected on this device.');
+      } else {
+        setMicTestNote('Could not access microphone (check if another app is using it).');
+      }
+    }
+  };
+
+  const handleLanguageChange = (nextLang: VoiceLang) => {
+    setSpeechLang(nextLang);
+    speechLangRef.current = nextLang;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('savemoney_voice_lang', nextLang);
+    }
+    if (phase === 'listening') {
+      handleStartListening({ fromAutoStart: false, langOverride: nextLang });
     }
   };
 
@@ -375,7 +757,7 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
     const finalCategory = category || overrideParsed?.category || 'Food';
     const finalDateStr = date || getLocalDateString();
     const isoDate = new Date(finalDateStr).toISOString();
-    const finalNote = voiceSettings.saveVoiceNoteAsExpenseNote
+    const finalNote = voiceSettingsRef.current.saveVoiceNoteAsExpenseNote
       ? (note.trim() || overrideParsed?.note || liveTranscript.trim() || undefined)
       : undefined;
 
@@ -566,7 +948,7 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
                 )}
                 <button
                   type="button"
-                  onClick={phase === 'listening' ? () => stopListening(true) : handleStartListening}
+                  onClick={phase === 'listening' ? () => stopListening(true) : () => handleStartListening()}
                   className={`relative z-10 w-24 h-24 rounded-full flex items-center justify-center text-white shadow-2xl transition-transform active:scale-95 ${
                     phase === 'listening'
                       ? 'bg-gradient-to-tr from-brand-600 via-brand-primary to-amber-400 shadow-brand-500/50'
@@ -587,14 +969,51 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">
                   <span
                     className={`w-2 h-2 rounded-full ${
-                      phase === 'listening' ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                      phase === 'listening'
+                        ? audioStage === 'sound'
+                          ? 'bg-emerald-500 animate-ping'
+                          : audioStage === 'capturing'
+                          ? 'bg-emerald-500 animate-pulse'
+                          : 'bg-amber-400 animate-pulse'
+                        : 'bg-slate-400'
                     }`}
                   />
-                  <span>{phase === 'listening' ? 'Listening...' : 'Tap mic to start speaking'}</span>
+                  <span>
+                    {phase === 'listening'
+                      ? audioStage === 'sound'
+                        ? 'Hearing audio...'
+                        : audioStage === 'capturing'
+                        ? 'Listening — Mic active'
+                        : 'Connecting mic...'
+                      : 'Tap mic to start speaking'}
+                  </span>
                 </div>
                 <h4 className="text-sm font-bold text-navy-900 dark:text-white">
-                  {phase === 'listening' ? 'Speak clearly' : 'Ready when you are'}
+                  {phase === 'listening'
+                    ? audioStage === 'sound'
+                      ? 'Keep speaking'
+                      : 'Speak clearly'
+                    : 'Ready when you are'}
                 </h4>
+              </div>
+
+              {/* Language selector pills */}
+              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                <Globe className="w-3.5 h-3.5 text-slate-400 mr-0.5" />
+                {VOICE_LANG_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => handleLanguageChange(opt.value)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                      speechLang === opt.value
+                        ? 'bg-brand-primary text-white shadow-xs'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
 
               {/* Live Transcript Display Box */}
@@ -608,8 +1027,34 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
                 )}
               </div>
 
+              {/* Mic Hardware Level Tester */}
+              {(isTestingMic || micTestNote) && (
+                <div className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200/80 dark:border-slate-800 space-y-2 text-left">
+                  {isTestingMic && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        <span className="flex items-center gap-1.5">
+                          <Volume2 className="w-3.5 h-3.5 text-brand-primary" />
+                          Speak to test microphone level...
+                        </span>
+                        <span>{micLevel}%</span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500 transition-all duration-75"
+                          style={{ width: `${micLevel}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {micTestNote && (
+                    <p className="text-xs font-medium text-slate-700 dark:text-slate-200">{micTestNote}</p>
+                  )}
+                </div>
+              )}
+
               {/* Action buttons during listening */}
-              <div className="flex items-center gap-3 w-full pt-2">
+              <div className="flex items-center gap-2.5 w-full pt-2">
                 {phase === 'listening' ? (
                   <button
                     type="button"
@@ -622,7 +1067,7 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
                 ) : (
                   <button
                     type="button"
-                    onClick={handleStartListening}
+                    onClick={() => handleStartListening()}
                     className="flex-1 py-2.5 px-4 rounded-xl bg-brand-primary hover:bg-brand-600 text-white font-bold text-xs shadow-md shadow-brand-500/20 transition-all flex items-center justify-center gap-2"
                   >
                     <Mic className="w-4 h-4" />
@@ -630,10 +1075,22 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
                   </button>
                 )}
 
+                {phase === 'idle' && (
+                  <button
+                    type="button"
+                    onClick={handleTestMicrophone}
+                    className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-xs transition-colors flex items-center gap-1.5"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>{isTestingMic ? 'Stop Test' : 'Test Mic'}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
                     stopListening(false);
+                    stopMicTest();
                     setPhase('manual_fallback');
                   }}
                   className="py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-xs transition-colors flex items-center gap-1.5"
@@ -662,6 +1119,31 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
                 />
               </div>
 
+              {(isTestingMic || micTestNote) && (
+                <div className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-850 border border-slate-200/80 dark:border-slate-800 space-y-2 text-left">
+                  {isTestingMic && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                        <span className="flex items-center gap-1.5">
+                          <Volume2 className="w-3.5 h-3.5 text-brand-primary" />
+                          Speak to test microphone level...
+                        </span>
+                        <span>{micLevel}%</span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500 transition-all duration-75"
+                          style={{ width: `${micLevel}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {micTestNote && (
+                    <p className="text-xs font-medium text-slate-700 dark:text-slate-200">{micTestNote}</p>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-center gap-2.5">
                 <button
                   type="submit"
@@ -672,10 +1154,19 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
                   <span>Parse & Review</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={handleTestMicrophone}
+                  className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-xs transition-colors flex items-center gap-1"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>{isTestingMic ? 'Stop' : 'Test Mic'}</span>
+                </button>
+
                 {isSupported && (
                   <button
                     type="button"
-                    onClick={handleStartListening}
+                    onClick={() => handleStartListening()}
                     className="py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold text-xs transition-colors flex items-center gap-1"
                   >
                     <Mic className="w-3.5 h-3.5" />
@@ -697,7 +1188,7 @@ export function VoiceExpenseModal({ onSaved }: { onSaved?: () => void }) {
                 </div>
                 <button
                   type="button"
-                  onClick={handleStartListening}
+                  onClick={() => handleStartListening()}
                   className="text-[11px] text-brand-primary hover:underline font-bold shrink-0 flex items-center gap-1"
                 >
                   <RotateCcw className="w-3 h-3" />
